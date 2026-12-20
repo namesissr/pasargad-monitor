@@ -16,6 +16,9 @@ export const dynamic = 'force-dynamic';
  * یک MAC روی چند پورت دیده می‌شود: پورت لبه‌ای که دستگاه به آن وصل است و
  * همه آپلینک‌های مسیر. پورت با کمترین تعداد MAC اول می‌آید — همان لبه.
  *
+ * سرور هر MAC از آی‌پی‌اش (ARP) پیدا می‌شود، وگرنه از MACهایی که ایجنت خود
+ * سرورها فرستاده‌اند.
+ *
  * MACها از آخرین خواندن جدول سوییچ است (هر پنج دقیقه، حداکثر پنجاه مورد
  * برای هر پورت). آپلینک با هزار MAC برای این جست‌وجو کامل نیست و لازم هم
  * نیست.
@@ -56,8 +59,9 @@ export async function GET(req: Request) {
        SELECT w.id AS switch_id, w.name AS switch_name, p.id AS port_id, p.name AS port,
               p.description, p.mac_count, p.is_protected, p.member_of,
               m.mac, m.vlan, host(a.ip) AS ip, a.seen_at AS ip_seen_at,
-              COALESCE(si.id, sm.id)     AS server_id,
-              COALESCE(si.name, sm.name) AS server_name,
+              COALESCE(si.id, sm.id, sa.id)       AS server_id,
+              COALESCE(si.name, sm.name, sa.name) AS server_name,
+              (sa.id IS NOT NULL AND si.id IS NULL AND sm.id IS NULL) AS via_agent,
               p.server_id AS port_server_id
          FROM switch_ports p
          JOIN switches w ON w.id = p.switch_id
@@ -66,6 +70,11 @@ export async function GET(req: Request) {
          LEFT JOIN ip_addresses ia ON ia.ip = a.ip
          LEFT JOIN servers si      ON si.id = ia.server_id
          LEFT JOIN servers sm      ON sm.main_ip = a.ip AND si.id IS NULL
+         -- بدون ARP: MACی که ایجنت خود سرور فرستاده
+         LEFT JOIN LATERAL (
+           SELECT s2.id, s2.name FROM server_macs x JOIN servers s2 ON s2.id = x.server_id
+            WHERE x.mac = m.mac LIMIT 1
+         ) sa ON TRUE
         WHERE w.is_active AND p.is_present
           AND ($1::int IS NULL OR w.id = $1)
           AND ($2::inet IS NULL OR a.ip = $2::inet)

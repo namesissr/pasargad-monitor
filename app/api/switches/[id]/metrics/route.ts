@@ -12,6 +12,8 @@ export const dynamic = 'force-dynamic';
  * با port_id: سرعت و حجم ورودی/خروجی پورت.
  * با port_id و view=daily: مصرف روزانه پورت برای جدول.
  * با port_id و view=events: تاریخچه قطع و وصل پورت.
+ * بدون port_id و view=portstats: برای همه پورت‌ها، نمودار کوچک یک ساعت اخیر
+ *   (دوازده بازه پنج‌دقیقه‌ای) و آخرین روزی که ترافیک داشته‌اند.
  *
  * منبع با طول بازه عوض می‌شود — همان قاعده نمودار سرورها.
  */
@@ -71,6 +73,39 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
         );
         return ok({ events, counts });
       }
+    }
+
+    if (portId === null && url.searchParams.get('view') === 'portstats') {
+      const sw = await queryOne(`SELECT id FROM switches WHERE id = $1`, [id]);
+      if (!sw) return fail('سوییچ پیدا نشد', 404);
+      // b صفر یعنی پنج دقیقه آخر
+      const spark = await query(
+        `SELECT m.port_id, LEAST(11, floor(extract(epoch FROM now() - m.ts) / 300))::int AS b,
+                AVG(m.in_bps)::float8 AS in_bps, AVG(m.out_bps)::float8 AS out_bps
+           FROM switch_port_metrics m
+           JOIN switch_ports p ON p.id = m.port_id
+          WHERE p.switch_id = $1 AND m.ts >= now() - interval '1 hour'
+          GROUP BY 1, 2`,
+        [id],
+      );
+      // آخرین روز با ترافیک واقعی؛ ده مگابایت در روز یعنی فقط LLDP و STP
+      const lastTraffic = await query(
+        `SELECT p.id AS port_id, to_char(d.day, 'YYYY-MM-DD') AS day
+           FROM switch_ports p
+           LEFT JOIN LATERAL (
+             SELECT day FROM switch_port_daily
+              WHERE port_id = p.id AND in_bytes + out_bytes > 10485760
+              ORDER BY day DESC LIMIT 1
+           ) d ON TRUE
+          WHERE p.switch_id = $1 AND p.kind IN ('ethernet', 'port-channel')`,
+        [id],
+      );
+      const first = await queryOne<{ day: string | null }>(
+        `SELECT to_char(MIN(d.day), 'YYYY-MM-DD') AS day
+           FROM switch_port_daily d JOIN switch_ports p ON p.id = d.port_id WHERE p.switch_id = $1`,
+        [id],
+      );
+      return ok({ spark, lastTraffic, historySince: first?.day ?? null });
     }
 
     const key = (url.searchParams.get('range') || '6h') as RangeKey;

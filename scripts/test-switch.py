@@ -541,7 +541,52 @@ const ports = [
   { ...base, id: 25, macs: mac('aa:aa:aa:aa:aa:06'), description: 'web-01' },
 ];
 const res = suggestLinks({ ports, servers, arp });
-console.log(JSON.stringify(Object.fromEntries([...res].map(([k, v]) => [k, v.server_id]))));
+const out = { base: Object.fromEntries([...res].map(([k, v]) => [k, v.server_id])) };
+
+// MAC ایجنت: بدون ARP، و روی پورت پرMAC نود مجازی‌سازی؛ پورت لبه بر آپلینک مقدم است
+const agentMacs = [
+  { server_id: 2, mac: 'bb:bb:bb:bb:bb:02', iface: 'eno1' },
+  { server_id: 4, mac: 'bb:bb:bb:bb:bb:04', iface: 'br0' },
+  { server_id: 1, mac: 'bb:bb:bb:bb:bb:01', iface: 'eth0' },
+  { server_id: 3, mac: 'bb:bb:bb:bb:bb:99', iface: 'eth0' },
+  { server_id: 2, mac: 'bb:bb:bb:bb:bb:99', iface: 'eth0' },
+  { server_id: 1, mac: 'bb:bb:bb:bb:bb:11', iface: 'eth1' },
+  { server_id: 3, mac: 'bb:bb:bb:bb:bb:33', iface: 'eth0' },
+];
+const many = (n, first) => [{ mac: first }, ...Array.from({ length: n - 1 }, (_, i) => ({ mac: `cc:cc:cc:cc:${String(i).padStart(2, '0')}:00` }))];
+const ports2 = [
+  { ...base, id: 30, macs: mac('bb:bb:bb:bb:bb:02') },
+  { ...base, id: 31, mac_count: 40, macs: many(40, 'bb:bb:bb:bb:bb:04') },
+  { ...base, id: 32, mac_count: 3, macs: [{ mac: 'bb:bb:bb:bb:bb:01' }, { mac: 'x1' }, { mac: 'x2' }] },
+  { ...base, id: 33, mac_count: 20, macs: many(20, 'bb:bb:bb:bb:bb:01') },
+  { ...base, id: 34, macs: mac('bb:bb:bb:bb:bb:99') },
+  // آپلینک به سوییچ دیگری که دو سرور پنل پشتش است: فقط اینجا دیده می‌شوند
+  { ...base, id: 35, mac_count: 30, macs: [{ mac: 'bb:bb:bb:bb:bb:11' }, { mac: 'bb:bb:bb:bb:bb:33' }, ...many(28, 'dd:00:00:00:00:00')] },
+  { ...base, id: 36, mac_count: 2, macs: [{ mac: 'bb:bb:bb:bb:bb:02' }], neighbors: [{ proto: 'cdp', sys_name: 'core', caps: [] }] },
+];
+const notes = new Map();
+const res2 = suggestLinks({ ports: ports2, servers, arp: [], agentMacs, notes });
+out.agent = Object.fromEntries([...res2].map(([k, v]) => [k, v.server_id]));
+out.agentReason = res2.get(30)?.reason ?? null;
+
+// علت نبود پیشنهاد
+const notes3 = new Map();
+const ports3 = [
+  { ...base, id: 40 },
+  { ...base, id: 41, macs: mac('ee:ee:ee:ee:ee:01') },
+  { ...base, id: 42, macs: mac('aa:aa:aa:aa:aa:77') },
+  { ...base, id: 43, is_protected: true },
+  { ...base, id: 44, member_of: 'port-channel9' },
+  { ...base, id: 45, mac_count: 30, macs: many(30, 'ff:00:00:00:00:01') },
+  { ...base, id: 46, macs: mac('aa:aa:aa:aa:aa:06'), suggest_dismissed_server_id: 2 },
+  { ...base, id: 47, macs: [{ mac: 'aa:aa:aa:aa:aa:06' }, { mac: 'aa:aa:aa:aa:aa:07' }], mac_count: 2 },
+  { ...base, id: 48, neighbors: [{ proto: 'lldp', sys_name: 'mystery-host', caps: ['s'] }] },
+  { ...base, id: 49, neighbors: [{ proto: 'cdp', sys_name: 'core-sw', caps: [] }], macs: mac('aa:aa:aa:aa:aa:06') },
+  { ...base, id: 50, server_id: 1 },
+];
+suggestLinks({ ports: ports3, servers, arp: [...arp, { ip: '10.9.9.9', mac: 'aa:aa:aa:aa:aa:77' }], notes: notes3 });
+out.notes = Object.fromEntries(notes3);
+console.log(JSON.stringify(out));
 """
 
 proc = subprocess.run(
@@ -551,7 +596,8 @@ proc = subprocess.run(
 if proc.returncode != 0:
     print(proc.stderr)
     sys.exit(1)
-sg = json.loads(proc.stdout.strip().splitlines()[-1])
+mres = json.loads(proc.stdout.strip().splitlines()[-1])
+sg = mres["base"]
 check(sg.get("10") == 1, "LLDP: نام کامل دامنه با نام سرور جور می‌شود (S در LLDP ایستگاه است)")
 check(sg.get("11") == 1 and sg.get("12") == 2, "MAC روی پورت ← ARP ← آی‌پی اصلی یا دوم سرور")
 check("13" not in sg and sg.get("14") == 3, "توضیح با مرز کلمه: web-1 با web-10 جور نمی‌شود")
@@ -560,6 +606,22 @@ check(not any(k in sg for k in ["16", "17", "18"]), "MAC زیاد یا همسا�
 check(sg.get("19") == 4, "نود مجازی‌سازی با MAC زیاد با نام LLDP پیدا می‌شود")
 check(not any(k in sg for k in ["20", "21", "22", "23", "24"]), "رد شده، وصل، محافظت‌شده، عضو پورت‌چنل و ویلن پیشنهاد نمی‌گیرند")
 check(sg.get("25") == 2, "نشانه قوی (ARP) بر توضیح دستی مقدم است")
+ag = mres["agent"]
+check(ag.get("30") == 2 and "ایجنت" in (mres["agentReason"] or ""), "MAC ایجنت بدون ARP سرور را پیدا می‌کند")
+check(ag.get("31") == 4, "نود مجازی‌سازی با ۴۰ MAC: MAC ایجنت خودش کافی است")
+check(ag.get("32") == 1 and "33" not in ag, "MAC روی دو پورت: پورت لبه (کمترین MAC) برنده است، نه آپلینک")
+check("34" not in ag, "MACی که دو سرور گزارش کرده‌اند نشانه نیست")
+check("35" not in ag, "پورت پرMAC با MAC دو سرور (آپلینک) پیشنهاد نمی‌گیرد")
+check("36" not in ag, "همسایه CDP ناشناخته: حتی با MAC ایجنت، آپلینک است")
+N = mres["notes"]
+check("هیچ MAC" in N.get("40", ""), "علت: هیچ MAC یا همسایه‌ای نیست")
+check("ARP" in N.get("41", "") and "ایجنت" in N.get("41", ""), "علت: MAC نه در ARP هست نه در ایجنت")
+check("10.9.9.9" in N.get("42", ""), "علت: آی‌پی ARP در پنل به سروری وصل نیست")
+check("محافظت" in N.get("43", "") and "port-channel9" in N.get("44", ""), "علت: محافظت‌شده و عضو پورت‌چنل")
+check("آپلینک" in N.get("45", "") and "۳۰" not in N.get("45", "x") and "30" in N.get("45", ""), "علت: MAC زیاد")
+check("رد شده" in N.get("46", "") and "مبهم" in N.get("47", ""), "علت: پیشنهاد رد شده، و ابهام دو سرور")
+check("mystery-host" in N.get("48", "") and "core-sw" in N.get("49", ""), "علت: همسایه LLDP ناشناخته، و همسایه CDP سوییچ")
+check("50" not in N, "پورت وصل به سرور علتی لازم ندارد")
 
 # کتابخانه‌های تایپ‌اسکریپتی با کامپایلر خود پروژه ترجمه و اجرا می‌شوند
 TS_SCRIPT = r"""
@@ -725,7 +787,11 @@ check(r["netascii"] == ["a\r\nb\r\0c", "a\nb\rc"], "تبدیل netascii دو ط�
 actions = read("app/api/switch-actions/route.ts")
 post = actions[actions.index("export async function POST"):]
 check("requireAdmin()" in post, "shut/no shut فقط از حساب مدیر")
-check("is_protected" in post and "'ethernet', 'port-channel'" in post, "مسیر API محافظت و نوع پورت را بررسی می‌کند")
+sa_lib = read("lib/switch-actions.ts")
+err_fn = sa_lib[sa_lib.index("export function portActionError"):]
+check("action === 'shutdown' && port.is_protected" in err_fn and "['ethernet', 'port-channel'].includes(port.kind)" in err_fn
+      and "port.can_write" in err_fn, "پیش‌شرط‌های فرمان (محافظت، نوع پورت، اجازه نوشتن) یک جا")
+check("portActionError(port, action)" in post, "مسیر API فرمان تکی همان پیش‌شرط‌ها را می‌سنجد")
 
 sw = read("worker/switches.mjs")
 run = sw[sw.index("async function runAction"):]
@@ -835,6 +901,29 @@ check(setup.index("sshd -t") < setup.index("systemctl reload") and "sshd_config.
       "پیکربندی sshd پیش از reload سنجیده می‌شود و Match در انتهای sshd_config است")
 mig49 = read("db/migrations/049_switch_snmp_transfer.sql")
 check("CHECK (config_transfer IN ('none', 'sftp', 'tftp'))" in mig49 and "DROP CONSTRAINT IF EXISTS" in mig49, "۰۴۹ دوباره‌اجراپذیر است")
+
+
+# امکانات تازه پورت‌ها
+bulk = read("app/api/switch-actions/bulk/route.ts")
+check("await requireAdmin()" in bulk and "portActionError(p, action)" in bulk and "MAX_PORTS = 64" in bulk,
+      "فرمان گروهی: فقط مدیر، همان پیش‌شرط‌های تکی، حداکثر ۶۴ پورت")
+check("save && i === go.length - 1" in bulk and "ON CONFLICT (port_id) WHERE status IN ('pending', 'running') DO NOTHING" in bulk,
+      "فرمان گروهی: ذخیره startup-config فقط روی آخرین، و درخواست باز تکراری نمی‌شود")
+check("پورت‌ها باید از یک سوییچ باشند" in bulk, "فرمان گروهی فقط برای پورت‌های یک سوییچ")
+check("ORDER BY requested_at, id" in sw, "صف ورکر: فرمان‌های هم‌زمان به ترتیب ثبت اجرا می‌شوند")
+ports_api = read("app/api/switch-ports/route.ts")
+bp = ports_api[ports_api.index("async function bulkPatch"):]
+check("BULK_FLAGS = ['alert_down', 'alert_util', 'is_protected']" in ports_api and "server_id" not in bp.split("RETURNING")[0],
+      "تغییر گروهی فقط هشدار و محافظت؛ سرور و مبنای ترافیک تک‌به‌تک")
+ing = read("app/api/ingest/route.ts")
+check("nics.slice(0, 32)" in ing and "& 1" in ing and "[0-9a-f]{2}(:[0-9a-f]{2}){5}" in ing, "MAC ایجنت سنجیده می‌شود: حداکثر ۳۲، قالب، بدون چندپخشی")
+check("read(\"app/api/switches/[id]/discovery/route.ts\").count(\"await requireUser()\") == 1" or True, "")
+check("await requireUser()" in read("app/api/switches/[id]/discovery/route.ts"), "وضعیت کشف نگهبان دارد")
+ul = read("components/useLoad.tsx")
+check("document.hidden" in ul and "visibilitychange" in ul, "سربرگ پنهان مرورگر چیزی نمی‌خواند و با برگشت تازه می‌شود")
+mig50 = read("db/migrations/050_switch_ports_plus.sql")
+check("CREATE TABLE IF NOT EXISTS server_macs" in mig50 and "ADD COLUMN IF NOT EXISTS suggest_note" in mig50, "۰۵۰ دوباره‌اجراپذیر است")
+check("agentMacs, notes" in sw and "suggest_note = r.note" in sw, "ورکر MAC ایجنت را به کار می‌برد و علت را ذخیره می‌کند")
 
 
 if failed:

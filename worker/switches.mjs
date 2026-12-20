@@ -495,20 +495,28 @@ export async function refreshSuggestions() {
   );
   // ARP دو روز اخیر؛ قدیمی‌تر ممکن است مال دستگاهی باشد که دیگر نیست
   const arp = await q(`SELECT host(ip) AS ip, mac FROM switch_arp WHERE seen_at > now() - interval '2 days'`);
+  // MAC کارت‌هایی که ایجنت سرورها فرستاده (ایجنت ۱٫۳ به بعد)
+  const agentMacs = await q(
+    `SELECT m.server_id, m.mac, m.iface FROM server_macs m JOIN servers s ON s.id = m.server_id
+      WHERE s.is_active AND m.seen_at > now() - interval '2 days'`,
+  );
 
-  const sug = suggestLinks({ ports, servers, arp });
+  const notes = new Map();
+  const sug = suggestLinks({ ports, servers, arp, agentMacs, notes });
   const rows = ports.map((p) => ({
     id: p.id,
     server_id: sug.get(p.id)?.server_id ?? null,
     reason: sug.get(p.id)?.reason ?? null,
+    note: notes.get(p.id) ?? null,
   }));
   if (!rows.length) return;
   await q(
     `UPDATE switch_ports p
-        SET suggested_server_id = r.server_id, suggest_reason = r.reason
-       FROM jsonb_to_recordset($1::jsonb) AS r(id int, server_id int, reason text)
+        SET suggested_server_id = r.server_id, suggest_reason = r.reason, suggest_note = r.note
+       FROM jsonb_to_recordset($1::jsonb) AS r(id int, server_id int, reason text, note text)
       WHERE p.id = r.id
-        AND (p.suggested_server_id IS DISTINCT FROM r.server_id OR p.suggest_reason IS DISTINCT FROM r.reason)`,
+        AND (p.suggested_server_id IS DISTINCT FROM r.server_id OR p.suggest_reason IS DISTINCT FROM r.reason
+             OR p.suggest_note IS DISTINCT FROM r.note)`,
     [JSON.stringify(rows)],
   );
 }
@@ -754,7 +762,9 @@ export async function drainSwitchActions() {
       `UPDATE switch_actions SET status = 'running', started_at = now()
         WHERE id = (
           SELECT id FROM switch_actions WHERE status = 'pending'
-           ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED
+           -- فرمان گروهی یک requested_at دارد؛ id ترتیب ثبت را نگه می‌دارد تا
+           -- ذخیره startup-config که روی آخرین است واقعا آخر اجرا شود
+           ORDER BY requested_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
         )
         RETURNING id, switch_id, port_id, port_name, action, value, save_config, requested_by_name, reason`,
     );
