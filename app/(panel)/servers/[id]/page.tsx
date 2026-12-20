@@ -2,13 +2,15 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLoad, LoadState } from '@/components/useLoad';
 import { Chart, UsageBar } from '@/components/Chart';
 import { Field, IpBadge, Modal, Mono, Notice, StatCard, StatusBadge } from '@/components/ui';
 import { InstallInstructions } from '@/components/InstallInstructions';
 import { DIRECTION_LABEL, type BillingDirection } from '@/lib/billing';
 import { TopupForm } from '@/components/TopupForm';
+import { InvoiceEditModal, MarkPaidModal, type InvoiceLite } from '@/components/InvoiceDialogs';
+import { INVOICE_KIND, INVOICE_STATUS } from '@/components/InvoiceDoc';
 import { SwitchPortsCard } from '@/components/SwitchPortsCard';
 import { api, ApiError } from '@/lib/api';
 import {
@@ -160,6 +162,9 @@ export default function ServerDetailPage() {
   const [range, setRange] = useState('6h');
   const [editing, setEditing] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
+  // فروش ترافیک فاکتور می‌سازد و پرداخت فاکتور ترافیک اضافه می‌کند؛ هر
+  // تغییری در یکی، دیگری را هم تازه می‌کند
+  const [billTick, setBillTick] = useState(0);
 
   const detail = useLoad<Detail>(id ? `/api/servers/${id}` : null, 10_000);
   const metrics = useLoad<Points>(id ? `/api/servers/${id}/metrics?range=${range}` : null, 30_000);
@@ -591,7 +596,24 @@ export default function ServerDetailPage() {
           {s.notes && <p className="text-xs text-muted mt-3 pt-3 border-t border-line/60">{s.notes}</p>}
         </section>
 
-        <ServerTopups serverId={s.id} onChange={detail.reload} />
+        <ServerTopups
+          serverId={s.id}
+          tick={billTick}
+          onChange={() => {
+            detail.reload();
+            setBillTick((t) => t + 1);
+          }}
+        />
+        {s.customer_id && (
+          <ServerInvoices
+            serverId={s.id}
+            tick={billTick}
+            onChange={() => {
+              detail.reload();
+              setBillTick((t) => t + 1);
+            }}
+          />
+        )}
 
         <section className="card lg:col-span-2 overflow-hidden">
           <div className="px-4 py-3 border-b border-line flex items-center justify-between">
@@ -995,9 +1017,9 @@ function EditServerModal({
  * روی همان صفحه‌ای است که مصرف دیده می‌شود — وقتی سهمیه تمام شده، همان
  * جا باید بشود شارژ کرد، نه اینکه کاربر جای دیگری را بگردد.
  */
-function ServerTopups({ serverId, onChange }: { serverId: number; onChange: () => void }) {
+function ServerTopups({ serverId, tick, onChange }: { serverId: number; tick: number; onChange: () => void }) {
   const { data, loading, error, reload } = useLoad<{
-    topups: { id: number; gb: number; note: string | null; created_at: string }[];
+    topups: TopupRow[];
     totals: {
       purchased: number;
       used: number;
@@ -1010,6 +1032,10 @@ function ServerTopups({ serverId, onChange }: { serverId: number; onChange: () =
   }>(`/api/topups?server_id=${serverId}&limit=20`);
   const [adding, setAdding] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [editing, setEditing] = useState<TopupRow | null>(null);
+  useEffect(() => {
+    if (tick) reload();
+  }, [tick, reload]);
 
   return (
     <section className="card overflow-hidden">
@@ -1038,7 +1064,7 @@ function ServerTopups({ serverId, onChange }: { serverId: number; onChange: () =
             وضعیت اولیه
           </button>
           <button type="button" className="text-xs text-cyan hover:underline" onClick={() => setAdding(true)}>
-            + خرید
+            + افزودن / فروش
           </button>
         </div>
       </div>
@@ -1051,15 +1077,32 @@ function ServerTopups({ serverId, onChange }: { serverId: number; onChange: () =
         ) : (
           <ul className="space-y-2 text-xs">
             {data.topups.map((t) => (
-              <li key={t.id} className="flex items-center justify-between gap-2">
-                <span className={t.gb < 0 ? 'text-danger' : 'text-ok'}>
+              <li key={t.id} className="flex items-center justify-between gap-2 group">
+                <span className={`whitespace-nowrap ${t.gb < 0 ? 'text-danger' : 'text-ok'}`}>
                   {t.gb > 0 ? '+' : ''}
                   {formatFromGb(t.gb)}
                 </span>
                 <span className="text-muted truncate flex-1 mx-2" title={t.note || undefined}>
+                  {t.invoice_id && (
+                    <>
+                      <Link href={`/invoices/${t.invoice_id}`} className="text-cyan hover:underline">
+                        <bdi>{t.invoice_number}</bdi>
+                      </Link>{' '}
+                    </>
+                  )}
                   {t.note || ''}
+                  {t.price_toman ? ` · ${Math.round(t.price_toman).toLocaleString('fa-IR')} ت` : ''}
                 </span>
                 <span className="text-muted whitespace-nowrap">{formatJalaliDay(t.created_at)}</span>
+                <button
+                  type="button"
+                  className="text-muted hover:text-cyan"
+                  title="ویرایش"
+                  aria-label="ویرایش"
+                  onClick={() => setEditing(t)}
+                >
+                  ✎
+                </button>
               </li>
             ))}
           </ul>
@@ -1074,6 +1117,18 @@ function ServerTopups({ serverId, onChange }: { serverId: number; onChange: () =
             setAdding(false);
             reload();
             // موجودی سرور عوض شده، پس نوار مصرف هم باید تازه شود
+            onChange();
+          }}
+        />
+      )}
+
+      {editing && (
+        <TopupEditModal
+          topup={editing}
+          onClose={() => setEditing(null)}
+          onDone={() => {
+            setEditing(null);
+            reload();
             onChange();
           }}
         />
@@ -1098,6 +1153,221 @@ function ServerTopups({ serverId, onChange }: { serverId: number; onChange: () =
   );
 }
 
+
+type TopupRow = {
+  id: number;
+  gb: number;
+  price_toman: number | null;
+  note: string | null;
+  created_at: string;
+  invoice_id: number | null;
+  invoice_number: string | null;
+  created_by_name: string | null;
+};
+
+/**
+ * ویرایش یا حذف یک ردیف ترافیک.
+ *
+ * ردیفی که از فاکتور پرداخت‌شده آمده فقط یادداشتش عوض می‌شود: مقدارش
+ * همان است که مشتری پولش را داده، و تغییرش فاکتور و موجودی را از هم جدا
+ * می‌کند. برای اصلاح، ردیف منفی ثبت می‌شود تا ردپا بماند.
+ */
+function TopupEditModal({
+  topup,
+  onClose,
+  onDone,
+}: {
+  topup: TopupRow;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const locked = !!topup.invoice_id;
+  const [gb, setGb] = useState(String(topup.gb));
+  const [price, setPrice] = useState(topup.price_toman ? String(Math.round(topup.price_toman)) : '');
+  const [note, setNote] = useState(topup.note ?? '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function save() {
+    setErr(null);
+    setBusy(true);
+    try {
+      await api.patch('/api/topups', locked ? { id: topup.id, note } : { id: topup.id, gb: Number(gb), price_toman: price, note });
+      onDone();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : 'ذخیره ناموفق بود');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!confirm(`ردیف ${formatFromGb(topup.gb)} حذف شود؟ موجودی سرور به همین اندازه عوض می‌شود.`)) return;
+    setErr(null);
+    setBusy(true);
+    try {
+      await api.del(`/api/topups?id=${topup.id}`);
+      onDone();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : 'حذف ناموفق بود');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open title="ویرایش ترافیک" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-xs text-muted">
+          ثبت {formatJalaliDay(topup.created_at)}
+          {topup.created_by_name ? ` توسط ${topup.created_by_name}` : ''}
+        </p>
+        {locked ? (
+          <Notice type="info">
+            این ترافیک از فاکتور {topup.invoice_number} آمده؛ فقط توضیحش ویرایش می‌شود. برای کم کردن،
+            «فقط ترافیک» با مقدار منفی ثبت کنید.
+          </Notice>
+        ) : (
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field
+              label="مقدار (گیگابایت)"
+              hint={Math.abs(Number(gb)) >= 1024 ? `${(Number(gb) / 1024).toLocaleString('fa-IR')} ترابایت` : 'منفی یعنی کسر'}
+            >
+              <input className="input ltr" inputMode="decimal" value={gb} onChange={(e) => setGb(e.target.value)} />
+            </Field>
+            <Field label="مبلغ (تومان)" hint="اختیاری">
+              <input className="input ltr" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} />
+            </Field>
+          </div>
+        )}
+        <Field label="توضیح">
+          <input className="input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        {err && <Notice type="error">{err}</Notice>}
+        <div className="flex gap-2 justify-between">
+          {!locked ? (
+            <button type="button" className="btn-danger" onClick={remove} disabled={busy}>حذف</button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <button type="button" className="btn-ghost" onClick={onClose}>انصراف</button>
+            <button type="button" className="btn-primary" onClick={save} disabled={busy || (!locked && !Number(gb))}>
+              {busy ? 'در حال ذخیره…' : 'ذخیره'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * فاکتورهای همین سرور.
+ *
+ * کنار ترافیک است چون پرسش معمول همین است: «این مشتری پول ترافیکش را
+ * داده؟» — بدون رفتن به صفحه فاکتورها و جستجوی نام سرور.
+ */
+function ServerInvoices({ serverId, tick, onChange }: { serverId: number; tick: number; onChange: () => void }) {
+  const { data, loading, error, reload } = useLoad<{
+    invoices: (InvoiceLite & { paid_at: string | null; created_at: string; customer_name: string })[];
+  }>(`/api/invoices?server_id=${serverId}`);
+  const [dialog, setDialog] = useState<{ kind: 'pay' | 'edit'; inv: InvoiceLite } | null>(null);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    if (tick) reload();
+  }, [tick, reload]);
+
+  const rows = data?.invoices ?? [];
+  const shown = all ? rows : rows.slice(0, 8);
+  const unpaid = rows.filter((i) => i.status === 'unpaid');
+  const unpaidSum = unpaid.reduce((a, i) => a + Number(i.amount_toman), 0);
+
+  const done = () => {
+    setDialog(null);
+    reload();
+    onChange();
+  };
+
+  return (
+    <section className="card overflow-hidden">
+      <div className="px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-bold">فاکتورها و پرداخت‌ها</h2>
+          {data && (
+            <p className="text-[11px] text-muted mt-0.5">
+              {rows.length.toLocaleString('fa-IR')} فاکتور
+              {unpaid.length > 0 && (
+                <span className="text-amber">
+                  {' '}· {unpaid.length.toLocaleString('fa-IR')} پرداخت‌نشده ({formatToman(unpaidSum)})
+                </span>
+              )}
+            </p>
+          )}
+        </div>
+        <Link href={`/invoices`} className="text-xs text-muted hover:text-cyan shrink-0">
+          همه فاکتورها
+        </Link>
+      </div>
+      <div className="p-4">
+        {loading || error || !data ? (
+          <LoadState loading={loading} error={error} onRetry={reload}>{null}</LoadState>
+        ) : !rows.length ? (
+          <p className="text-xs text-muted">برای این سرور فاکتوری صادر نشده.</p>
+        ) : (
+          <ul className="space-y-2 text-xs">
+            {shown.map((inv) => {
+              const st = INVOICE_STATUS[inv.status] || INVOICE_STATUS.canceled;
+              return (
+                <li key={inv.id} className="space-y-1 border-b border-line/60 pb-2 last:border-0 last:pb-0">
+                  <div className="flex items-center gap-2">
+                    <Link href={`/invoices/${inv.id}`} className="text-cyan hover:underline">
+                      <bdi>{inv.number}</bdi>
+                    </Link>
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] ${st.cls}`}>{st.label}</span>
+                    <span className="ms-auto whitespace-nowrap font-medium">{formatToman(inv.amount_toman)}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-muted truncate flex-1 min-w-0" title={inv.title}>
+                      {INVOICE_KIND[inv.kind] ?? inv.kind} · {inv.title}
+                    </span>
+                    <span className="text-muted whitespace-nowrap">
+                      {formatJalaliDay(inv.paid_at || inv.created_at)}
+                    </span>
+                  </div>
+                  <div className="flex gap-3 justify-end">
+                    {inv.status === 'unpaid' && (
+                      <button
+                        type="button"
+                        className="text-ok hover:underline"
+                        onClick={() => setDialog({ kind: 'pay', inv })}
+                      >
+                        ثبت پرداخت
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="text-muted hover:text-cyan"
+                      onClick={() => setDialog({ kind: 'edit', inv })}
+                    >
+                      ویرایش
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {rows.length > 8 && (
+          <button type="button" className="text-xs text-cyan mt-3" onClick={() => setAll((v) => !v)}>
+            {all ? 'کمتر' : `نمایش همه (${rows.length.toLocaleString('fa-IR')})`}
+          </button>
+        )}
+      </div>
+      {dialog?.kind === 'pay' && <MarkPaidModal invoice={dialog.inv} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog?.kind === 'edit' && <InvoiceEditModal invoice={dialog.inv} onClose={() => setDialog(null)} onDone={done} />}
+    </section>
+  );
+}
 
 /**
  * وضعیت اولیه ترافیک — برای مشتری‌ای که پیش از پنل ترافیک داشته.

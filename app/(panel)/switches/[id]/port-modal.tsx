@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { useLoad } from '@/components/useLoad';
-import { Chart } from '@/components/Chart';
+import { Chart, PairBarChart } from '@/components/Chart';
+import { isoToJalali } from '@/lib/jalali';
 import { Field, Modal, Mono, Notice } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { faNum, formatBps, formatBytes, formatJalaliDay, formatJalaliTime, timeAgo } from '@/lib/format';
@@ -158,6 +159,36 @@ export function SuggestionBox({ port, onChanged }: { port: Port; onChanged: () =
   );
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * سی روز آخر، تا امروز، با روزهای بی‌داده صفر.
+ *
+ * روزی که ردیف ندارد (پورت قطع بوده یا سوییچ پاسخ نداده) باید جای خالی
+ * روی نمودار داشته باشد؛ وگرنه میله‌ها به هم می‌چسبند و روزها جابه‌جا
+ * خوانده می‌شوند.
+ */
+function last30Days(rows: Record<string, number | string>[]) {
+  const by = new Map(rows.map((r) => [String(r.day), r]));
+  const bars: { label: string; title: string; a: number; b: number }[] = [];
+  let tin = 0;
+  let tout = 0;
+  let top: { day: string; total: number } | null = null;
+  const now = new Date();
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const iso = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const r = by.get(iso);
+    const inB = Number(r?.in_bytes) || 0;
+    const outB = Number(r?.out_bytes) || 0;
+    tin += inB;
+    tout += outB;
+    if (inB + outB > 0 && (!top || inB + outB > top.total)) top = { day: iso, total: inB + outB };
+    bars.push({ label: faNum(isoToJalali(iso).jd), title: formatJalaliDay(iso), a: outB, b: inB });
+  }
+  return { bars, in: tin, out: tout, top };
+}
+
 function TrafficTab({ switchId, port }: { switchId: number; port: Port }) {
   const [range, setRange] = useState('24h');
   const series = useLoad<{ points: Record<string, unknown>[] }>(
@@ -169,6 +200,9 @@ function TrafficTab({ switchId, port }: { switchId: number; port: Port }) {
   );
   const points = series.data?.points ?? [];
   const peak = points.reduce((m, pt) => Math.max(m, Number(pt.in_bps) || 0, Number(pt.out_bps) || 0), 0);
+  const month = last30Days(daily.data?.days ?? []);
+  // روی آپلینک جهت‌ها برعکس است: دانلود سرورها از آپلینک «وارد» سوییچ می‌شود
+  const uplink = port.is_protected;
 
   return (
     <div className="space-y-4">
@@ -187,15 +221,55 @@ function TrafficTab({ switchId, port }: { switchId: number; port: Port }) {
         />
       </div>
 
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <p className="text-xs text-muted">مصرف ۳۰ روز گذشته</p>
+          <div className="flex items-center gap-3 text-[11px]">
+            <span className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm" style={{ background: OUT_COLOR }} />
+              {uplink ? 'خروجی' : 'دانلود'} <span className="ltr">{formatBytes(month.out)}</span>
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm" style={{ background: IN_COLOR }} />
+              {uplink ? 'ورودی' : 'آپلود'} <span className="ltr">{formatBytes(month.in)}</span>
+            </span>
+          </div>
+        </div>
+        {daily.loading && !daily.data ? (
+          <div className="text-muted text-xs text-center py-10">در حال بارگذاری…</div>
+        ) : month.in + month.out === 0 ? (
+          <div className="text-muted text-xs text-center py-10">
+            {daily.error ?? 'در ۳۰ روز گذشته مصرفی برای این پورت ثبت نشده'}
+          </div>
+        ) : (
+          <PairBarChart
+            height={170}
+            bars={month.bars}
+            series={[
+              { label: uplink ? 'خروجی از سوییچ' : 'دانلود (خروجی سوییچ)', color: OUT_COLOR },
+              { label: uplink ? 'ورودی به سوییچ' : 'آپلود (ورودی سوییچ)', color: IN_COLOR },
+            ]}
+            format={(v) => formatBytes(v)}
+          />
+        )}
+        <p className="text-[11px] text-muted">
+          {uplink
+            ? 'این پورت آپلینک (محافظت‌شده) است؛ روی آن ورودی یعنی دانلود سرورها و خروجی یعنی آپلودشان.'
+            : 'دانلود یعنی خروجی پورت به سمت سرور و آپلود یعنی ورودی از سرور.'}{' '}
+          میانگین روزانه {formatBytes((month.in + month.out) / 30)} · پرمصرف‌ترین روز{' '}
+          {month.top ? `${formatJalaliDay(month.top.day)} (${formatBytes(month.top.total)})` : '—'}
+        </p>
+      </div>
+
       <div>
-        <p className="text-xs text-muted mb-2">مصرف روزانه (۳۱ روز اخیر)</p>
+        <p className="text-xs text-muted mb-2">جدول مصرف روزانه (۳۱ روز اخیر)</p>
         <div className="table-wrap max-h-[260px] overflow-y-auto">
           <table className="tbl">
             <thead>
               <tr>
                 <th>روز</th>
-                <th>ورودی</th>
-                <th>خروجی</th>
+                <th>{uplink ? 'ورودی' : 'آپلود (ورودی)'}</th>
+                <th>{uplink ? 'خروجی' : 'دانلود (خروجی)'}</th>
                 <th className="col-sm">اوج</th>
                 <th className="col-sm">خطا</th>
               </tr>

@@ -25,6 +25,7 @@
 
 import io
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -230,6 +231,24 @@ def main():
         else:
             failures += 1
             print("شکست  کد واقعی (%s): %s پیدا نشد" % (label, why))
+
+    # پسرفت واقعی: «!serverId !== null» همیشه درست است و هر ثبت دستی
+    # ترافیک (و وضعیت اولیه) را با «سرور را انتخاب کنید» رد می‌کرد
+    if re.search(r"!\s*serverId\s*!==", route):
+        failures += 1
+        print("شکست  کد واقعی (topups): شرط همیشه‌درست روی serverId برگشته")
+    elif route.count("!Number.isInteger(serverId) || serverId <= 0") < 2:
+        failures += 1
+        print("شکست  کد واقعی (topups): POST و PUT شناسه سرور را درست نمی‌سنجند")
+    else:
+        print("گذشت  کد واقعی (topups): شناسه سرور در POST و PUT درست سنجیده می‌شود")
+
+    # ترافیکی که از فاکتور پرداخت‌شده آمده نه حذف می‌شود نه مقدارش عوض می‌شود
+    if "invoice_id" in route and "حذف نمی‌شود" in route and "export async function PATCH" in route:
+        print("گذشت  کد واقعی (topups): ردیف فاکتوردار قفل است")
+    else:
+        failures += 1
+        print("شکست  کد واقعی (topups): ردیف فاکتوردار قابل حذف یا تغییر است")
 
     # ثبت باید پیش از ارسال باشد، وگرنه هر خطای گذرا یعنی پیامک تکراری
     claim_at = alerts.find("if (await claim(")

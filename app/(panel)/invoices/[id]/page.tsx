@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useLoad, LoadState } from '@/components/useLoad';
 import { Notice } from '@/components/ui';
 import { InvoiceDoc, type InvoiceDetailData } from '@/components/InvoiceDoc';
+import { InvoiceEditModal, MarkPaidModal } from '@/components/InvoiceDialogs';
 import { api, ApiError } from '@/lib/api';
 import { formatJalali, formatToman } from '@/lib/format';
 
@@ -55,6 +56,7 @@ export default function InvoiceDetailPage({ params }: { params: { id: string } }
   );
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [dialog, setDialog] = useState<'pay' | 'edit' | null>(null);
 
   async function act(action: 'cancel' | 'mark_paid' | 'retry_verify') {
     if (!data) return;
@@ -117,6 +119,14 @@ export default function InvoiceDetailPage({ params }: { params: { id: string } }
             چاپ
           </button>
 
+          <button
+            type="button"
+            className="btn-ghost text-xs px-4 py-1.5"
+            onClick={() => setDialog('edit')}
+          >
+            ویرایش
+          </button>
+
           {inv.status === 'unpaid' && (
             <>
               {/* شناسه پرداخت قبلی ذخیره شده، پس می‌شود بدون پرداخت
@@ -134,7 +144,7 @@ export default function InvoiceDetailPage({ params }: { params: { id: string } }
               <button
                 type="button"
                 className="btn-ghost text-xs px-4 py-1.5"
-                onClick={() => act('mark_paid')}
+                onClick={() => setDialog('pay')}
                 disabled={busy}
               >
                 ثبت پرداخت
@@ -159,6 +169,29 @@ export default function InvoiceDetailPage({ params }: { params: { id: string } }
       )}
 
       <InvoiceDoc data={data} />
+
+      {dialog === 'pay' && (
+        <MarkPaidModal
+          invoice={{ ...inv, customer_name: data.customer?.name ?? null }}
+          onClose={() => setDialog(null)}
+          onDone={() => {
+            setDialog(null);
+            setMsg({ type: 'success', text: 'پرداخت ثبت شد و سرویس تحویل شد.' });
+            reload();
+          }}
+        />
+      )}
+      {dialog === 'edit' && (
+        <InvoiceEditModal
+          invoice={inv}
+          onClose={() => setDialog(null)}
+          onDone={() => {
+            setDialog(null);
+            setMsg({ type: 'success', text: 'فاکتور ذخیره شد.' });
+            reload();
+          }}
+        />
+      )}
 
       {/* ── چیزهایی که مشتری نمی‌بیند ─────────────────────── */}
       <div className="no-print grid lg:grid-cols-2 gap-4">
