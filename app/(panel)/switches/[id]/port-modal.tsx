@@ -781,6 +781,11 @@ function PortSettings({ port, onSaved }: { port: Port; onSaved: () => void }) {
 
   return (
     <div className="space-y-3">
+      {!port.server_id && !port.suggested_server_id && port.suggest_note && (
+        <p className="text-[11px] text-muted bg-panel2 rounded-lg px-3 py-2">
+          <span className="font-bold">چرا پنل سروری پیشنهاد نکرده:</span> {port.suggest_note}
+        </p>
+      )}
       <div className="grid sm:grid-cols-2 gap-4">
         <Field label="سرور متصل" hint="مصرف این پورت در صفحه همان سرور هم دیده می‌شود">
           <select

@@ -11,6 +11,7 @@ export const dynamic = 'force-dynamic';
  * GET ?server_id=  پورت‌های وصل به یک سرور، برای صفحه سرور
  * PATCH            سرور، مبنای ترافیک، محافظت و هشدار یک پورت
  *   {id, op: 'dismiss_suggestion'}  پیشنهاد اتصال را رد کن تا دوباره نیاید
+ *   {ids: [...], set: {alert_down?, alert_util?, is_protected?}}  تغییر گروهی
  *
  * PATCH فقط از حساب مدیر: «مبنای ترافیک» مستقیم روی سهمیه و حسابداری
  * اثر دارد، و «محافظت‌شده» تنها مانع خاموش‌شدن تصادفی آپلینک است.
@@ -45,6 +46,7 @@ export async function PATCH(req: Request) {
   return handle(async () => {
     await requireAdmin();
     const body = await readJson<Record<string, unknown>>(req);
+    if (Array.isArray(body.ids)) return bulkPatch(body.ids, body.set);
     const id = Number(body.id);
     if (!Number.isInteger(id) || id <= 0) return fail('شناسه پورت نامعتبر است', 400);
 
@@ -119,4 +121,34 @@ export async function PATCH(req: Request) {
 
     return ok({ ok: true });
   });
+}
+
+const BULK_FLAGS = ['alert_down', 'alert_util', 'is_protected'] as const;
+
+/**
+ * چند پورت با هم: فقط تنظیم‌های پنل (هشدار و محافظت)، نه سرور و مبنای
+ * ترافیک — آن‌ها روی حسابداری اثر دارند و باید تک‌به‌تک دیده شوند.
+ * هیچ فرمانی روی سوییچ اجرا نمی‌شود.
+ */
+async function bulkPatch(rawIds: unknown[], rawSet: unknown) {
+  const ids = [...new Set(rawIds.map(Number))].filter((n) => Number.isInteger(n) && n > 0);
+  if (!ids.length || ids.length > 500 || ids.length !== rawIds.length) return fail('فهرست پورت‌ها نامعتبر است', 400);
+  const set = (rawSet && typeof rawSet === 'object' ? rawSet : {}) as Record<string, unknown>;
+  const changes = BULK_FLAGS.filter((k) => typeof set[k] === 'boolean');
+  if (!changes.length || Object.keys(set).some((k) => !(BULK_FLAGS as readonly string[]).includes(k))) {
+    return fail('فقط هشدار قطعی، هشدار اشباع و محافظت گروهی عوض می‌شوند', 400);
+  }
+  const v = (k: (typeof BULK_FLAGS)[number]) => (typeof set[k] === 'boolean' ? (set[k] as boolean) : null);
+  const rows = await query<{ id: number }>(
+    `UPDATE switch_ports
+        SET alert_down   = COALESCE($2, alert_down),
+            -- اشباع فقط برای اترنت و پورت‌چنل معنا دارد
+            alert_util   = CASE WHEN kind IN ('ethernet', 'port-channel') THEN COALESCE($3, alert_util) ELSE alert_util END,
+            is_protected = COALESCE($4, is_protected),
+            updated_at   = now()
+      WHERE id = ANY($1::int[])
+      RETURNING id`,
+    [ids, v('alert_down'), v('alert_util'), v('is_protected')],
+  );
+  return ok({ updated: rows.length });
 }

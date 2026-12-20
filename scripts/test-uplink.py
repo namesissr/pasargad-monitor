@@ -121,7 +121,45 @@ def main():
             failures += 1
             print("شکست  تبدیل رشته: %s → %s" % (name, err))
 
-    total = len(CASES) + 1 + len(text_cases)
+    # ── بخش سوم: MAC کارت‌ها برای پیشنهاد پورت سوییچ ──────────────────
+    # روی نود مجازی‌ساز، MACی که سوییچ برای خود نود می‌بیند مال بریج است؛
+    # تپ‌های وی‌پی‌اس نباید فرستاده شوند (MAC آن‌ها مال مشتری است)، و MAC
+    # صفر، چندپخشی یا تکراری هم نه.
+    import tempfile
+
+    tmp = tempfile.mkdtemp()
+    macs = {
+        "eno1": "AA:BB:CC:00:00:01",
+        "eno2": "aa:bb:cc:00:00:02",
+        "br0": "aa:bb:cc:00:00:01",      # همان MAC eno1 — تکراری
+        "vmbr1": "aa:bb:cc:00:00:09",
+        "tap100i0": "fe:00:00:00:00:01",
+        "lo": "00:00:00:00:00:00",
+        "eno3": "01:00:5e:00:00:01",      # چندپخشی
+        "eno4": "not-a-mac",
+    }
+    for n, m in macs.items():
+        os.makedirs(os.path.join(tmp, n))
+        with open(os.path.join(tmp, n, "address"), "w") as f:
+            f.write(m + "\n")
+    agent.SYS_NET = tmp
+    agent.is_physical = lambda n: n in ("eno1", "eno2", "eno3", "eno4")
+    agent.default_route_iface = lambda: "br0"
+    got = agent.nic_macs(["vmbr1", "tap100i0"])
+    want = [
+        {"iface": "eno1", "mac": "aa:bb:cc:00:00:01"},
+        {"iface": "eno2", "mac": "aa:bb:cc:00:00:02"},
+        {"iface": "vmbr1", "mac": "aa:bb:cc:00:00:09"},
+    ]
+    if got == want:
+        print("گذشت  MAC کارت‌ها: فیزیکی و مسیر پیش‌فرض؛ بدون تپ، صفر، چندپخشی و تکراری")
+    else:
+        failures += 1
+        print("شکست  MAC کارت‌ها")
+        print("       انتظار: %s" % want)
+        print("       نتیجه:  %s" % got)
+
+    total = len(CASES) + 1 + len(text_cases) + 1
     print("")
     if failures:
         print("%d از %d آزمون شکست خورد" % (failures, total))

@@ -29,6 +29,8 @@ interface AgentPayload {
   uptime?: number;
   procs?: number;
   conns?: number;
+  /** MAC کارت‌ها، هر پنج دقیقه یک بار (ایجنت ۱٫۳ به بعد) */
+  nics?: { iface?: string; mac?: string }[];
 }
 
 interface CachedServer {
@@ -169,5 +171,40 @@ async function ingest(req: Request) {
     ],
   );
 
+  if (Array.isArray(body.nics)) await saveNics(serverId, body.nics);
+
   return ok({ ok: true, interval: Number(process.env.AGENT_INTERVAL_SEC || 10) });
+}
+
+/**
+ * MAC کارت‌های سرور، برای پیشنهاد «این پورت سوییچ مال کدام سرور است».
+ * هر پنج دقیقه یک بار می‌آید، پس یک کوئری اضافه اینجا بی‌هزینه است.
+ * فهرست کامل است: MACی که دیگر فرستاده نشده (کارت عوض شده) پاک می‌شود.
+ */
+async function saveNics(serverId: number, nics: unknown[]) {
+  const seen = new Set<string>();
+  const rows: { mac: string; iface: string | null }[] = [];
+  for (const raw of nics.slice(0, 32)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as { iface?: unknown; mac?: unknown };
+    const mac = String(r.mac ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) || mac === '00:00:00:00:00:00') continue;
+    // چندپخشی MAC کارت نیست
+    if (parseInt(mac.slice(0, 2), 16) & 1) continue;
+    if (seen.has(mac)) continue;
+    seen.add(mac);
+    const iface = String(r.iface ?? '').trim();
+    rows.push({ mac, iface: /^[\w.:@-]{1,32}$/.test(iface) ? iface : null });
+  }
+  await query(
+    `WITH n AS (
+       SELECT * FROM jsonb_to_recordset($2::jsonb) AS x(mac text, iface text)
+     ), up AS (
+       INSERT INTO server_macs (server_id, mac, iface, seen_at)
+       SELECT $1, mac, iface, now() FROM n
+       ON CONFLICT (server_id, mac) DO UPDATE SET iface = EXCLUDED.iface, seen_at = now()
+     )
+     DELETE FROM server_macs WHERE server_id = $1 AND mac NOT IN (SELECT mac FROM n)`,
+    [serverId, JSON.stringify(rows)],
+  );
 }

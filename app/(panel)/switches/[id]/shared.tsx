@@ -77,6 +77,9 @@ export interface Port {
   suggested_server_id: number | null;
   suggested_server_name: string | null;
   suggest_reason: string | null;
+  /** چرا پیشنهادی نیست؛ ورکر هنگام حساب پیشنهادها می‌نویسد */
+  suggest_note: string | null;
+  created_at: string | null;
   rate_limit_mbps: number | null;
   rate_limit_in: boolean;
   rate_limit_out: boolean;

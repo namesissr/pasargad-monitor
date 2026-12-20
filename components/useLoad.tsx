@@ -50,10 +50,22 @@ export function useLoad<T>(url: string | null, pollMs = 0) {
     };
   }, [run]);
 
+  // سربرگ پنهان مرورگر چیزی نمی‌خواند: صفحه سوییچ با چند جدول هر ده ثانیه،
+  // در ده سربرگ باز، بار بیهوده روی پنل و دیتابیس است. با برگشتن به
+  // سربرگ، فورا تازه می‌شود.
   useEffect(() => {
     if (!pollMs || !url) return;
-    const t = setInterval(() => void run(true), pollMs);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) void run(true);
+    }, pollMs);
+    const onVisible = () => {
+      if (!document.hidden) void run(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [pollMs, url, run]);
 
   const reload = useCallback(() => void run(false), [run]);

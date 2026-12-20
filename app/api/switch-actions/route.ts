@@ -1,7 +1,8 @@
 import { query, queryOne } from '@/lib/db';
 import { requireAdmin, requireUser } from '@/lib/auth';
 import { fail, handle, idParam, ok, readJson } from '@/lib/http';
-import { SWITCH_CAN_BACKUP, SWITCH_CAN_RATE_LIMIT, SWITCH_CAN_WRITE } from '@/lib/switches';
+import { SWITCH_CAN_BACKUP } from '@/lib/switches';
+import { loadActionPorts, portActionError } from '@/lib/switch-actions';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -74,48 +75,10 @@ export async function POST(req: Request) {
     const portId = Number(body.port_id);
     if (!Number.isInteger(portId) || portId <= 0) return fail('پورت نامعتبر است', 400);
 
-    const port = await queryOne<{
-      id: number;
-      switch_id: number;
-      name: string;
-      kind: string;
-      speed_mbps: number | null;
-      is_protected: boolean;
-      is_present: boolean;
-      switch_active: boolean;
-      switch_status: string;
-      protocol: string;
-      if_index: number | null;
-      can_write: boolean;
-      can_rate_limit: boolean;
-    }>(
-      `SELECT p.id, p.switch_id, p.name, p.kind, p.speed_mbps, p.is_protected, p.is_present, p.if_index,
-              w.is_active AS switch_active, w.status AS switch_status, w.protocol,
-              ${SWITCH_CAN_WRITE} AS can_write,
-              ${SWITCH_CAN_RATE_LIMIT} AS can_rate_limit
-         FROM switch_ports p
-         JOIN switches w ON w.id = p.switch_id
-        WHERE p.id = $1`,
-      [portId],
-    );
+    const [port] = await loadActionPorts([portId]);
     if (!port) return fail('پورت پیدا نشد', 404);
-    if (!port.switch_active) return fail('سوییچ غیرفعال است', 400);
-    if (!port.is_present) return fail('این پورت در آخرین خواندن سوییچ نبود', 400);
-    if (!['ethernet', 'port-channel'].includes(port.kind)) {
-      return fail('از پنل فقط روی پورت اترنت و پورت‌چنل فرمان اجرا می‌شود', 400);
-    }
-    if (!port.can_write) {
-      return fail(
-        'برای این سوییچ اجازه نوشتن تنظیم نشده. در SNMP v2c کامیونیتی نوشتنی، و در v3 «اجازه نوشتن» را در ویرایش سوییچ بدهید.',
-        400,
-      );
-    }
-    if (port.protocol === 'snmp' && !port.if_index) {
-      return fail('شماره اینترفیس این پورت هنوز خوانده نشده؛ پس از خواندن بعدی سوییچ دوباره تلاش کنید', 400);
-    }
-    if (action === 'shutdown' && port.is_protected) {
-      return fail('این پورت محافظت‌شده است. اگر واقعا باید خاموش شود، اول محافظت را بردارید.', 400);
-    }
+    const portErr = portActionError(port, action);
+    if (portErr) return fail(portErr, 400);
 
     let value: string | null = null;
     if (action === 'description') {

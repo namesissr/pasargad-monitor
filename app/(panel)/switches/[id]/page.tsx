@@ -2,9 +2,9 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useLoad, LoadState } from '@/components/useLoad';
-import { Chart, UsageBar } from '@/components/Chart';
+import { Chart } from '@/components/Chart';
 import { Mono, Notice, StatCard, StatusBadge } from '@/components/ui';
 import {
   faNum,
@@ -19,22 +19,21 @@ import {
 import {
   ACTION_STATUS,
   IN_COLOR,
-  InOut,
   OUT_COLOR,
   RangeButtons,
   Tabs,
   actionLabel,
   edgeTraffic,
   neighborLabel,
-  portState,
-  speedLabel,
   timeLabel,
   type ActionRow,
   type EnvItem,
   type Port,
   type SwitchInfo,
 } from './shared';
-import { PortModal, SuggestionBox } from './port-modal';
+import { PortModal } from './port-modal';
+import { PortsTab } from './ports-tab';
+import { DiscoveryCard } from './discovery';
 import { ConfigTab } from './configs';
 
 interface IncidentRow {
@@ -54,7 +53,6 @@ interface Detail {
   period: { label: string; from: string; to: string };
 }
 
-type PortFilter = 'all' | 'up' | 'down' | 'shut' | 'linked' | 'unlinked' | 'suggested' | 'issues' | 'limited';
 type MainTab = 'ports' | 'neighbors' | 'resources' | 'configs' | 'history';
 
 export default function SwitchDetailPage() {
@@ -209,7 +207,14 @@ export default function SwitchDetailPage() {
       />
 
       {tab === 'ports' && (
-        <PortsTab d={d} suggestions={suggestions} onOpen={setOpenPortId} onChanged={detail.reload} />
+        <PortsTab
+          sw={sw}
+          ports={d.ports}
+          periodLabel={d.period.label}
+          suggestions={suggestions}
+          onOpen={setOpenPortId}
+          onChanged={detail.reload}
+        />
       )}
       {tab === 'neighbors' && <NeighborsTab d={d} onOpen={setOpenPortId} />}
       {tab === 'resources' && <ResourcesTab sw={sw} />}
@@ -223,205 +228,6 @@ export default function SwitchDetailPage() {
       {openPort && (
         <PortModal sw={sw} port={openPort} onClose={() => setOpenPortId(null)} onChanged={detail.reload} />
       )}
-    </div>
-  );
-}
-
-function PortsTab({
-  d,
-  suggestions,
-  onOpen,
-  onChanged,
-}: {
-  d: Detail;
-  suggestions: Port[];
-  onOpen: (id: number) => void;
-  onChanged: () => void;
-}) {
-  const [filter, setFilter] = useState<PortFilter>('all');
-  const [search, setSearch] = useState('');
-  const [showAll, setShowAll] = useState(false);
-
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const qMac = q.replace(/[^0-9a-f]/g, '');
-    return d.ports.filter((p) => {
-      // پیش‌فرض فقط پورت‌های فیزیکی و پورت‌چنل؛ ویلن و لوپ‌بک شلوغ می‌کنند
-      if (!showAll && !['ethernet', 'port-channel'].includes(p.kind)) return false;
-      if (!showAll && !p.is_present) return false;
-      if (filter === 'up' && !p.oper_up) return false;
-      if (filter === 'down' && !(p.oper_up === false && p.admin_up !== false)) return false;
-      if (filter === 'shut' && p.admin_up !== false) return false;
-      if (filter === 'linked' && !p.server_id) return false;
-      if (filter === 'unlinked' && (p.server_id || p.is_protected || p.oper_up !== true)) return false;
-      if (filter === 'suggested' && !(p.suggested_server_id && !p.server_id)) return false;
-      if (filter === 'issues' && !p.has_incident) return false;
-      if (filter === 'limited' && !p.rate_limit_mbps) return false;
-      if (!q) return true;
-      const text = [p.name, p.description, p.server_name, p.customer_name, p.vlan, p.note, p.suggested_server_name]
-        .concat((p.neighbors ?? []).map((n) => n.sys_name))
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q));
-      // جست‌وجوی MAC با هر قالبی: aabb.ccdd یا aa:bb:cc
-      const mac = qMac.length >= 4 && (p.macs ?? []).some((m) => m.mac.replace(/:/g, '').includes(qMac));
-      return text || mac;
-    });
-  }, [d.ports, filter, search, showAll]);
-
-  return (
-    <div className="space-y-3">
-      {suggestions.length > 0 && filter !== 'suggested' && (
-        <div className="border border-amber/30 bg-amber/5 rounded-lg px-3 py-2 text-xs flex items-center gap-2 flex-wrap">
-          <span className="me-auto">
-            پنل برای {faNum(suggestions.length)} پورت از روی LLDP، جدول MAC/ARP یا توضیح پورت حدس زده به کدام سرور وصل
-            است. تا تأیید نکنید چیزی عوض نمی‌شود.
-          </span>
-          <button type="button" className="btn-ghost text-xs" onClick={() => setFilter('suggested')}>
-            بررسی پیشنهادها
-          </button>
-        </div>
-      )}
-      {filter === 'suggested' && suggestions.length > 0 && (
-        <div className="grid md:grid-cols-2 gap-3">
-          {suggestions.map((p) => (
-            <div key={p.id} className="card p-3 space-y-2">
-              <button type="button" className="text-sm hover:text-cyan" onClick={() => onOpen(p.id)}>
-                <Mono>{p.name}</Mono>
-                {p.description && <span className="text-muted text-xs ms-2">{p.description}</span>}
-              </button>
-              <SuggestionBox port={p} onChanged={onChanged} />
-            </div>
-          ))}
-        </div>
-      )}
-
-      <section className="card">
-        <div className="p-4 flex items-center gap-2 flex-wrap border-b border-line">
-          <input
-            className="input max-w-[240px]"
-            placeholder="جست‌وجو: پورت، توضیح، سرور، همسایه، MAC"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <select className="input max-w-[190px]" value={filter} onChange={(e) => setFilter(e.target.value as PortFilter)}>
-            <option value="all">همه</option>
-            <option value="up">وصل</option>
-            <option value="down">قطع</option>
-            <option value="shut">خاموش (shut)</option>
-            <option value="linked">وصل به سرور</option>
-            <option value="unlinked">وصل ولی بدون سرور</option>
-            <option value="suggested">پیشنهاد اتصال</option>
-            <option value="issues">با رویداد باز</option>
-            <option value="limited">محدودیت سرعت</option>
-          </select>
-          <label className="flex items-center gap-1.5 text-xs text-muted cursor-pointer">
-            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
-            ویلن، مدیریت و حذف‌شده‌ها هم
-          </label>
-          <span className="ms-auto text-[11px] text-muted">
-            مصرف ماه: {d.period.label} · in یعنی ورودی به سوییچ
-          </span>
-        </div>
-
-        <div className="table-wrap">
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>پورت</th>
-                <th>وضعیت</th>
-                <th className="col-sm">لینک</th>
-                <th>ورودی / خروجی لحظه‌ای</th>
-                <th className="col-md">امروز</th>
-                <th className="col-sm">این ماه</th>
-                <th className="col-md">خطا (ماه)</th>
-                <th className="col-sm">سرور</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((p) => {
-                const st = portState(p);
-                const cap = p.speed_mbps ? p.speed_mbps * 1e6 : 0;
-                const util = cap ? (Math.max(Number(p.in_bps), Number(p.out_bps)) / cap) * 100 : 0;
-                const nb = (p.neighbors ?? [])[0];
-                return (
-                  <tr key={p.id} className={p.is_present ? '' : 'opacity-50'}>
-                    <td>
-                      <button type="button" className="text-start hover:text-cyan" onClick={() => onOpen(p.id)}>
-                        <Mono>{p.name}</Mono>
-                        {p.is_protected && <span className="ms-1 text-[10px] text-amber" title="محافظت‌شده">⛨</span>}
-                        {p.description && <span className="block text-[11px] text-muted truncate max-w-[180px]">{p.description}</span>}
-                        {nb && (
-                          <span className="block text-[10px] text-muted/80 truncate max-w-[180px] ltr" title={`${nb.proto.toUpperCase()}: ${neighborLabel(nb)}`}>
-                            ↔ {neighborLabel(nb)}
-                          </span>
-                        )}
-                      </button>
-                    </td>
-                    <td>
-                      <span className={`badge border ${st.cls}`}>{st.label}</span>
-                      {p.pending_action && <span className="block text-[10px] text-cyan mt-1">فرمان در جریان…</span>}
-                      {p.has_incident && <span className="block text-[10px] text-danger mt-1">رویداد باز</span>}
-                    </td>
-                    <td className="col-sm text-xs">
-                      <span className="ltr">{speedLabel(p.speed_mbps)}</span>
-                      {p.rate_limit_mbps ? (
-                        <span className="block text-[10px] text-cyan">سقف {speedLabel(p.rate_limit_mbps)}</span>
-                      ) : null}
-                      <span className="block text-[10px] text-muted">
-                        {[p.mode, p.vlan && p.vlan !== p.mode ? `vlan ${p.vlan}` : null, p.member_of].filter(Boolean).join(' · ')}
-                      </span>
-                    </td>
-                    <td className="text-xs min-w-[130px]">
-                      <InOut a={formatBps(p.in_bps)} b={formatBps(p.out_bps)} />
-                      {cap > 0 && p.oper_up && (
-                        <div className="mt-1">
-                          <UsageBar percent={util} />
-                        </div>
-                      )}
-                    </td>
-                    <td className="col-md text-xs">
-                      <InOut a={formatBytes(p.today_in)} b={formatBytes(p.today_out)} />
-                    </td>
-                    <td className="col-sm text-xs">
-                      <InOut a={formatBytes(p.month_in)} b={formatBytes(p.month_out)} />
-                    </td>
-                    <td className={`col-md text-xs ${p.month_errors > 0 ? 'text-amber' : 'text-muted'}`}>
-                      {faNum(p.month_errors)}
-                    </td>
-                    <td className="col-sm text-xs">
-                      {p.server_id ? (
-                        <Link href={`/servers/${p.server_id}`} className="hover:text-cyan">
-                          {p.server_name}
-                          {p.count_traffic && <span className="block text-[10px] text-cyan">مبنای ترافیک</span>}
-                        </Link>
-                      ) : p.suggested_server_id ? (
-                        <button type="button" className="text-amber hover:text-cyan text-start" onClick={() => onOpen(p.id)}>
-                          پیشنهاد: {p.suggested_server_name}
-                        </button>
-                      ) : (
-                        <span className="text-muted">—</span>
-                      )}
-                    </td>
-                    <td>
-                      <button type="button" className="btn-ghost text-xs" onClick={() => onOpen(p.id)}>
-                        جزئیات
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-              {visible.length === 0 && (
-                <tr>
-                  <td colSpan={9} className="text-center text-muted text-xs py-8">
-                    {d.ports.length === 0 ? 'هنوز پورتی خوانده نشده است' : 'پورتی با این فیلتر نیست'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
     </div>
   );
 }
@@ -452,6 +258,7 @@ function NeighborsTab({ d, onOpen }: { d: Detail; onOpen: (id: number) => void }
 
   return (
     <div className="space-y-4">
+      <DiscoveryCard sw={d.switch} />
       <section className="card p-4 space-y-3">
         <h2 className="text-sm font-bold">این آی‌پی یا MAC کجاست؟</h2>
         <form
@@ -581,6 +388,8 @@ function NeighborsTab({ d, onOpen }: { d: Detail; onOpen: (id: number) => void }
                       <button type="button" className="text-amber hover:text-cyan" onClick={() => onOpen(p.id)}>
                         پیشنهاد: {p.suggested_server_name}
                       </button>
+                    ) : p.suggest_note ? (
+                      <span className="text-muted text-[11px] block max-w-[320px]">{p.suggest_note}</span>
                     ) : (
                       <span className="text-muted">—</span>
                     )}

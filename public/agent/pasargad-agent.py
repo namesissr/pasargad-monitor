@@ -39,7 +39,7 @@ try:
 except ImportError:                                       # پایتون ۲
     from urllib2 import Request, urlopen, HTTPError
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 
 def text(value):
@@ -275,6 +275,52 @@ def detect_uplink(max_depth=4):
             break
 
     return frontier or [start]
+
+
+def nic_macs(uplink=None):
+    """
+    MAC کارت‌های شبکه، تا پنل بداند کدام پورت سوییچ به این سرور وصل است.
+
+    سوییچ MAC را روی پورت می‌بیند. پیدا کردن صاحب آن MAC از راه جدول ARP
+    فقط وقتی شدنی است که گیت‌وی سرورها خودش در پنل باشد؛ خود سرور ولی
+    همیشه می‌داند MACش چیست.
+
+    کارت‌های فیزیکی، به‌علاوه رابط‌های مسیر پیش‌فرض و پایین‌تر از آن (بریج
+    و باند): روی نود مجازی‌ساز، MACی که سوییچ برای خود نود می‌بیند مال
+    بریج است. رابط‌های مهمان (تپ وی‌پی‌اس‌ها) فرستاده نمی‌شوند.
+    """
+    names = []
+    try:
+        for name in sorted(os.listdir(SYS_NET)):
+            if is_physical(name):
+                names.append(name)
+    except OSError:
+        pass
+    start = default_route_iface()
+    for name in [start] + list(uplink or []):
+        if name and name not in names:
+            names.append(name)
+
+    out = []
+    seen = set()
+    for name in names:
+        if name == "lo" or name.startswith(GUEST_PREFIXES):
+            continue
+        mac = read_file(os.path.join(SYS_NET, name, "address")).strip().lower()
+        parts = mac.split(":")
+        if len(parts) != 6 or any(len(p) != 2 for p in parts):
+            continue
+        try:
+            first = int(parts[0], 16)
+            int("".join(parts), 16)
+        except ValueError:
+            continue
+        # صفر و چندپخشی MAC کارت نیستند
+        if mac == "00:00:00:00:00:00" or first & 1 or mac in seen:
+            continue
+        seen.add(mac)
+        out.append({"iface": name, "mac": mac})
+    return out[:16]
 
 
 def read_net_dev():
@@ -553,6 +599,9 @@ def main():
     prev_disk = disk_counters()
     prev_time = time.time()
 
+    # MAC کارت‌ها هر پنج دقیقه فرستاده می‌شود؛ تقریبا ثابت است
+    nics_sent_at = 0
+
     # حجمی که به‌خاطر شکست ارسال هنوز گزارش نشده — به بازه بعدی اضافه می‌شود
     pending_rx = 0
     pending_tx = 0
@@ -625,8 +674,14 @@ def main():
                 "conns": tcp_connection_count(),
             }
 
+            with_nics = now - nics_sent_at >= 300
+            if with_nics:
+                payload["nics"] = nic_macs(iface)
+
             result = post(endpoint, args.token, payload, insecure=args.insecure)
             sent = True
+            if with_nics:
+                nics_sent_at = now
 
             server_interval = result.get("interval") if isinstance(result, dict) else None
             if isinstance(server_interval, int) and 5 <= server_interval <= 300:
