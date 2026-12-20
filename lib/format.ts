@@ -36,7 +36,7 @@ export function formatBytes(bytes: number | string | null | undefined, digits = 
   const b = typeof bytes === 'string' ? Number(bytes) : bytes;
   if (b === null || b === undefined || !Number.isFinite(b)) return '—';
   if (b === 0) return '۰ بایت';
-  const i = Math.min(Math.floor(Math.log(Math.abs(b)) / Math.log(1024)), BYTE_UNITS.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log(Math.abs(b)) / Math.log(1024)), BYTE_UNITS.length - 1));
   const v = b / Math.pow(1024, i);
   return `${faNum(v.toFixed(i === 0 ? 0 : digits))} ${BYTE_UNITS[i]}`;
 }
@@ -86,7 +86,7 @@ export function formatBps(bps: number | string | null | undefined, digits = 1): 
   const v = typeof bps === 'string' ? Number(bps) : bps;
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   if (v === 0) return '۰ مگابیت/ث';
-  const i = Math.min(Math.floor(Math.log10(Math.abs(v)) / 3), BIT_UNITS.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log10(Math.abs(v)) / 3), BIT_UNITS.length - 1));
   return `${faNum((v / Math.pow(1000, i)).toFixed(i === 0 ? 0 : digits))} ${BIT_UNITS[i]}`;
 }
 

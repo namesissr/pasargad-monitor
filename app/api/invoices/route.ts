@@ -1,7 +1,7 @@
 import { query, queryOne } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { fail, handle, idParam, ok, readJson } from '@/lib/http';
-import { nextInvoiceNumber, settleInvoice, verifyAndSettle } from '@/lib/invoices';
+import { nextInvoiceNumber, parseManualPayment, settleInvoice, verifyAndSettle } from '@/lib/invoices';
 import { invoiceDetail } from '@/lib/invoice-detail';
 
 export const runtime = 'nodejs';
@@ -25,6 +25,7 @@ export async function GET(req: Request) {
 
     const status = url.searchParams.get('status') || '';
     const customerId = idParam(url, 'customer_id');
+    const serverFilter = idParam(url, 'server_id');
     const kind = url.searchParams.get('kind') || '';
     const q = (url.searchParams.get('q') || '').trim();
 
@@ -43,6 +44,10 @@ export async function GET(req: Request) {
     if (['unpaid', 'paid', 'canceled'].includes(status)) {
       params.push(status);
       where.push(`i.status = $${params.length}`);
+    }
+    if (serverFilter !== null) {
+      params.push(serverFilter);
+      where.push(`i.server_id = $${params.length}`);
     }
     if (customerId !== null) {
       params.push(customerId);
@@ -68,7 +73,7 @@ export async function GET(req: Request) {
               i.amount_toman::float8 AS amount_toman,
               i.period_from, i.period_to, i.due_at, i.paid_at, i.created_at,
               i.payment_ref, i.card_number, i.gateway, i.note,
-              i.payment_error, i.last_attempt_at,
+              i.payment_error, i.last_attempt_at, i.traffic_gb::float8 AS traffic_gb,
               c.id AS customer_id, c.name AS customer_name,
               s.id AS server_id, s.name AS server_name
          FROM invoices i
@@ -138,11 +143,24 @@ export async function POST(req: Request) {
       if (!owned) return fail('این سرور به آن مشتری تعلق ندارد', 400);
     }
 
+    // فاکتور ترافیک: پرداختش (آنلاین یا دستی) ترافیک را به سرور اضافه می‌کند
+    const kind = body.kind === 'traffic' ? 'traffic' : 'manual';
+    let gb: number | null = null;
+    if (kind === 'traffic') {
+      if (serverId === null) return fail('فاکتور ترافیک باید به سرور وصل باشد', 400);
+      gb = Number(body.traffic_gb);
+      if (!Number.isFinite(gb) || gb <= 0 || gb > 1_000_000) return fail('مقدار ترافیک نامعتبر است', 400);
+    }
+
+    // «پرداخت‌شده»: پول بیرون از درگاه گرفته شده و همین حالا ثبت می‌شود
+    const pay = body.paid === true ? parseManualPayment(body, session.uid) : null;
+    if (pay && !pay.ok) return fail(pay.error, 400);
+
     const number = await nextInvoiceNumber();
     const row = await queryOne<{ id: number; number: string }>(
       `INSERT INTO invoices
-         (number, customer_id, server_id, kind, title, amount_toman, due_at, note, created_by)
-       VALUES ($1, $2, $3, 'manual', $4, $5, NULLIF($6,'')::date, NULLIF($7,''), $8)
+         (number, customer_id, server_id, kind, title, amount_toman, due_at, note, created_by, traffic_gb)
+       VALUES ($1, $2, $3, $9, $4, $5, NULLIF($6,'')::date, NULLIF($7,''), $8, $10)
        RETURNING id, number`,
       [
         number,
@@ -153,18 +171,33 @@ export async function POST(req: Request) {
         String(body.due_at ?? ''),
         String(body.note ?? '').trim(),
         session.uid,
+        kind,
+        gb,
       ],
     );
+
+    if (row && pay?.ok) {
+      const result = await settleInvoice(row.id, { refId: pay.ref, paymentCode: null, cardNumber: null, manual: pay.value });
+      if (!result.ok) return fail(result.error || 'فاکتور ساخته شد ولی ثبت پرداخت ناموفق بود', 400);
+    }
 
     return ok({ id: row?.id, number: row?.number }, { status: 201 });
   });
 }
 
-/** لغو فاکتور یا ثبت دستی پرداخت */
+/**
+ * لغو فاکتور، ویرایش، یا ثبت دستی پرداخت.
+ *
+ *   action = 'edit'       فاکتور پرداخت‌نشده: عنوان، مبلغ، سررسید، توضیح و
+ *                         مقدار ترافیک. فاکتور پرداخت‌شده یا لغوشده فقط
+ *                         توضیحش عوض می‌شود — مبلغ پرداخت‌شده سند است.
+ *   action = 'mark_paid'  پول بیرون از درگاه رسیده: روش، روز پرداخت، شماره
+ *                         پیگیری و توضیح، و اینکه به مشتری خبر برود یا نه.
+ */
 export async function PATCH(req: Request) {
   return handle(async () => {
-    await requireUser();
-    const body = await readJson<{ id?: number; action?: string; note?: string }>(req);
+    const session = await requireUser();
+    const body = await readJson<Record<string, unknown>>(req);
 
     const id = Number(body.id);
     if (!Number.isInteger(id) || id <= 0) return fail('شناسه فاکتور نامعتبر است', 400);
@@ -180,13 +213,46 @@ export async function PATCH(req: Request) {
       return ok({ ok: true });
     }
 
+    if (body.action === 'edit') {
+      const inv = await queryOne<{ status: string; kind: string }>(`SELECT status, kind FROM invoices WHERE id = $1`, [id]);
+      if (!inv) return fail('فاکتور پیدا نشد', 404);
+      const note = String(body.note ?? '').trim().slice(0, 2000);
+      if (inv.status !== 'unpaid') {
+        await query(`UPDATE invoices SET note = NULLIF($2, ''), updated_at = now() WHERE id = $1`, [id, note]);
+        return ok({ ok: true, noteOnly: true });
+      }
+      const title = String(body.title ?? '').trim().slice(0, 300);
+      if (!title) return fail('عنوان فاکتور را وارد کنید', 400);
+      const amount = Math.round(Number(body.amount_toman));
+      if (!Number.isFinite(amount) || amount <= 0) return fail('مبلغ را وارد کنید', 400);
+      if (amount > 10_000_000_000) return fail('مبلغ بیش از حد بزرگ است', 400);
+      const due = String(body.due_at ?? '').trim();
+      if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) return fail('تاریخ سررسید نامعتبر است', 400);
+      let gb: number | null = null;
+      if (inv.kind === 'traffic') {
+        gb = Number(body.traffic_gb);
+        if (!Number.isFinite(gb) || gb <= 0 || gb > 1_000_000) return fail('مقدار ترافیک نامعتبر است', 400);
+      }
+      await query(
+        `UPDATE invoices
+            SET title = $2, amount_toman = $3, due_at = NULLIF($4, '')::date, note = NULLIF($5, ''),
+                traffic_gb = COALESCE($6, traffic_gb), updated_at = now()
+          WHERE id = $1 AND status = 'unpaid'`,
+        [id, title, amount, due, note, gb],
+      );
+      return ok({ ok: true });
+    }
+
     if (body.action === 'mark_paid') {
-      // از همان مسیر پرداخت درگاه می‌گذرد: تمدید سرور و اطلاع‌رسانی
-      // هم انجام می‌شود، نه فقط عوض‌کردن یک ستون.
+      // از همان مسیر پرداخت درگاه می‌گذرد: تمدید سرور، افزودن ترافیک و
+      // اطلاع‌رسانی هم انجام می‌شود، نه فقط عوض‌کردن یک ستون.
+      const pay = parseManualPayment(body, session.uid);
+      if (!pay.ok) return fail(pay.error, 400);
       const result = await settleInvoice(id, {
-        refId: null,
+        refId: pay.ref,
         paymentCode: null,
         cardNumber: null,
+        manual: pay.value,
       });
       if (!result.ok) return fail(result.error || 'ثبت پرداخت ناموفق بود', 400);
       return ok(result);

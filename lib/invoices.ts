@@ -53,9 +53,22 @@ export async function nextInvoiceNumber(): Promise<string> {
  * این تابع همه‌جای مسیر بازگشت از درگاه استفاده می‌شود و خودش قفل و
  * بررسی تکرار را انجام می‌دهد. صدا زدنش چند بار بی‌خطر است.
  */
+/** ثبت دستی پرداخت از پنل: پول بیرون از درگاه رسیده (نقد، کارت به کارت، حواله) */
+export interface ManualPayment {
+  /** cash | card | transfer | other — در ستون gateway می‌نشیند */
+  method: string;
+  /** روز پرداخت واقعی؛ تهی یعنی همین حالا */
+  paidAt: string | null;
+  note: string | null;
+  /** کاربر پنل که ثبت کرده؛ برای ردیف ترافیک */
+  by: number | null;
+  /** بدون پیامک و ایمیل به مشتری — مثلا ثبت پرداخت‌های قدیمی */
+  silent: boolean;
+}
+
 export async function settleInvoice(
   invoiceId: number,
-  opts: { refId: string | null; paymentCode: string | null; cardNumber: string | null },
+  opts: { refId: string | null; paymentCode: string | null; cardNumber: string | null; manual?: ManualPayment },
 ): Promise<PaidResult> {
   const pool = getPool();
   const client = await pool.connect();
@@ -108,14 +121,29 @@ export async function settleInvoice(
       return { ok: false, alreadyPaid: false, invoice: summary, error: 'این فاکتور لغو شده است' };
     }
 
+    const manual = opts.manual ?? null;
     await client.query(
       `UPDATE invoices
-          SET status = 'paid', paid_at = now(), updated_at = now(),
+          SET status = 'paid',
+              -- پرداخت دستی روز واقعی خودش را دارد؛ ساعت ظهر تا با منطقه زمانی به روز دیگر نلغزد
+              paid_at = COALESCE(($5::date + time '12:00')::timestamptz, now()),
+              updated_at = now(),
               payment_ref = COALESCE($2, payment_ref),
               payment_code = COALESCE($3, payment_code),
-              card_number = COALESCE($4, card_number)
+              card_number = COALESCE($4, card_number),
+              gateway = COALESCE($6, gateway),
+              note = CASE WHEN $7::text IS NULL THEN note
+                          WHEN note IS NULL THEN $7 ELSE note || E'\n' || $7 END
         WHERE id = $1`,
-      [invoiceId, opts.refId, opts.paymentCode, opts.cardNumber],
+      [
+        invoiceId,
+        opts.refId,
+        opts.paymentCode,
+        opts.cardNumber,
+        manual?.paidAt ?? null,
+        manual ? `manual:${manual.method}` : null,
+        manual?.note ?? null,
+      ],
     );
 
     // تمدید سرور: به انتهای دوره اضافه می‌شود نه به امروز.
@@ -147,14 +175,15 @@ export async function settleInvoice(
     // رفرش صفحه بازگشت دو بار ترافیک نمی‌دهد.
     if (inv.kind === 'traffic' && inv.server_id && Number(inv.traffic_gb) > 0) {
       await client.query(
-        `INSERT INTO traffic_topups (server_id, gb, price_toman, note, invoice_id)
-         VALUES ($1, $2, $3, $4, $5)`,
+        `INSERT INTO traffic_topups (server_id, gb, price_toman, note, invoice_id, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
         [
           inv.server_id,
           Number(inv.traffic_gb),
           Math.round(Number(inv.amount_toman)),
-          `خرید آنلاین — فاکتور ${inv.number}`,
+          manual ? `ثبت دستی — فاکتور ${inv.number}` : `خرید آنلاین — فاکتور ${inv.number}`,
           invoiceId,
+          manual?.by ?? null,
         ],
       );
 
@@ -230,7 +259,7 @@ export async function settleInvoice(
     await client.query('COMMIT');
 
     // اطلاع‌رسانی بیرون از تراکنش: پیامک کند است و نباید قفل را نگه دارد
-    await announcePaid(inv).catch((e) =>
+    if (!manual?.silent) await announcePaid(inv).catch((e) =>
       console.error('[invoice] اطلاع‌رسانی پرداخت ناموفق:', e instanceof Error ? e.message : e),
     );
 
@@ -353,4 +382,39 @@ export async function customerInvoices(customerId: number) {
       LIMIT 200`,
     [customerId],
   );
+}
+
+const METHODS = ['cash', 'card', 'transfer', 'other'];
+export const PAYMENT_METHOD_LABEL: Record<string, string> = {
+  cash: 'نقدی',
+  card: 'کارت به کارت',
+  transfer: 'حواله / واریز',
+  other: 'سایر',
+};
+
+/**
+ * اطلاعات پرداخت دستی از بدنه درخواست. روز پرداخت آینده پذیرفته نمی‌شود؛
+ * گذشته پذیرفته می‌شود، برای ثبت پرداخت‌هایی که پیش از پنل گرفته شده‌اند.
+ */
+export function parseManualPayment(
+  body: Record<string, unknown>,
+  by: number | null,
+): { ok: true; value: ManualPayment; ref: string | null } | { ok: false; error: string } {
+  const method = String(body.method ?? 'cash');
+  if (!METHODS.includes(method)) return { ok: false, error: 'روش پرداخت نامعتبر است' };
+  const paidAt = String(body.paid_at ?? '').trim();
+  if (paidAt) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt) || Number.isNaN(Date.parse(paidAt))) {
+      return { ok: false, error: 'تاریخ پرداخت نامعتبر است' };
+    }
+    if (Date.parse(paidAt) > Date.now() + 86_400_000) return { ok: false, error: 'تاریخ پرداخت در آینده است' };
+    if (paidAt < '2000-01-01') return { ok: false, error: 'تاریخ پرداخت نامعتبر است' };
+  }
+  const ref = String(body.ref ?? '').trim().slice(0, 100) || null;
+  const note = String(body.payment_note ?? '').trim().slice(0, 500) || null;
+  return {
+    ok: true,
+    value: { method, paidAt: paidAt || null, note, by, silent: body.notify_customer === false },
+    ref,
+  };
 }

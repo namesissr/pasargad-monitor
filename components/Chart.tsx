@@ -268,6 +268,54 @@ export function BarChart({
   );
 }
 
+/**
+ * نمودار میله‌ای دوتایی — برای هر روز دو میله کنار هم (مثلاً دانلود و آپلود).
+ *
+ * چرا دو میله کنار هم و نه روی هم: پرسش معمول «کدام جهت بیشتر بوده» است،
+ * و میله‌های روی هم مقایسه جهت پایینی را با چشم سخت می‌کنند. هر دو میله با
+ * یک مقیاس کشیده می‌شوند تا مقایسه درست بماند.
+ */
+export function PairBarChart({
+  bars,
+  series,
+  format,
+  height = 190,
+}: {
+  bars: { label: string; title: string; a: number; b: number }[];
+  series: [{ label: string; color: string }, { label: string; color: string }];
+  format: (v: number) => string;
+  height?: number;
+}) {
+  const max = Math.max(1, ...bars.map((x) => Math.max(x.a, x.b)));
+  if (!bars.length) {
+    return <div className="text-muted text-xs text-center py-10">داده‌ای ثبت نشده است</div>;
+  }
+  const h = (v: number) => (v > 0 ? `${Math.max(2, (v / max) * 100)}%` : '0');
+  return (
+    <div className="overflow-x-auto">
+      <div className="flex items-end gap-0.5 sm:gap-1 min-w-full" style={{ height }} dir="ltr">
+        {bars.map((x, i) => (
+          <div
+            key={i}
+            className="flex-1 min-w-[8px] flex items-end justify-center gap-px h-full rounded-sm hover:bg-line/40"
+            title={`${x.title}\n${series[0].label}: ${format(x.a)}\n${series[1].label}: ${format(x.b)}`}
+          >
+            <div className="w-1/2 rounded-t" style={{ height: h(x.a), background: series[0].color }} />
+            <div className="w-1/2 rounded-t" style={{ height: h(x.b), background: series[1].color }} />
+          </div>
+        ))}
+      </div>
+      <div className="flex gap-0.5 sm:gap-1 mt-1.5" dir="ltr">
+        {bars.map((x, i) => (
+          <div key={i} className="flex-1 min-w-[8px] text-[9px] overflow-visible whitespace-nowrap text-muted text-center">
+            {bars.length > 16 ? (i % 3 === (bars.length - 1) % 3 ? x.label : '') : x.label}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** نوار مصرف با رنگ‌بندی بر اساس درصد */
 export function UsageBar({ percent, label, right }: { percent: number; label?: string; right?: string }) {
   const p = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));

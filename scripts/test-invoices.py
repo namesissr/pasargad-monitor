@@ -336,7 +336,7 @@ def main():
 
     # شارژ ترافیک باید به فاکتورش وصل شود، وگرنه «این فاکتور چه تحویل
     # داد» فقط از روی متن یادداشت قابل حدس است
-    if "INSERT INTO traffic_topups (server_id, gb, price_toman, note, invoice_id)" in inv:
+    if re.search(r"INSERT INTO traffic_topups \(server_id, gb, price_toman, note, invoice_id[,)]", inv):
         print("گذشت  کد واقعی (invoices): شارژ ترافیک به فاکتورش وصل می‌شود")
     else:
         failures += 1
